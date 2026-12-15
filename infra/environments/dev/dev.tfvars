@@ -1,7 +1,7 @@
 project                = "microvms"
 environment            = "dev"
 location               = "eastasia"
-vm_size                = "Standard_D2s_v5"
+vm_size                = "Standard_D2s_v4"
 firecracker_version    = "v1.18.0"
 api_port               = 8080
 auto_shutdown_enabled  = true
