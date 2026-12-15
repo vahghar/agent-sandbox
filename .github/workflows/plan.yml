@@ -1,16 +1,11 @@
 name: Infra Plan
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "infra/**"
-      - ".github/workflows/plan.yml"
+  workflow_dispatch:
 
 permissions:
   id-token: write
   contents: read
-  pull-requests: write
 
 env:
   TF_WORKING_DIR: infra

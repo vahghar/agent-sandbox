@@ -1,11 +1,7 @@
 name: Infra Apply
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "infra/**"
-      - ".github/workflows/apply.yml"
+  workflow_dispatch:
 
 permissions:
   id-token: write
