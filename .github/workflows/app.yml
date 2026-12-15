@@ -1,0 +1,86 @@
+name: App CI & Deploy
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "control-plane/**"
+      - "guest/**"
+      - ".github/workflows/app-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "control-plane/**"
+      - "guest/**"
+      - ".github/workflows/app-ci.yml"
+
+jobs:
+  test:
+    name: Ruff & Pytest
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: control-plane
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: control-plane/pyproject.toml
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Pytest
+        run: pytest -v
+
+  deploy:
+    name: Deploy to Firecracker Host (systemd)
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Deploy over SSH
+        if: vars.HOST_IP != ''
+        env:
+          SSH_KEY: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          HOST_IP: ${{ vars.HOST_IP }}
+          HOST_USER: ${{ vars.HOST_USER || 'azureuser' }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$HOST_IP" >> ~/.ssh/known_hosts
+
+          rsync -avz --delete -e "ssh -i ~/.ssh/id_deploy" \
+            control-plane/ "${HOST_USER}@${HOST_IP}:/tmp/microboxes-control-plane/"
+
+          ssh -i ~/.ssh/id_deploy "${HOST_USER}@${HOST_IP}" bash -s <<'EOF'
+            set -euo pipefail
+            sudo mkdir -p /opt/microboxes/control-plane /etc/microboxes
+            sudo rsync -a --delete /tmp/microboxes-control-plane/ /opt/microboxes/control-plane/
+            sudo chown -R microboxes:microboxes /opt/microboxes
+            if [[ ! -d /opt/microboxes/venv ]]; then
+              sudo -u microboxes python3.12 -m venv /opt/microboxes/venv
+            fi
+            sudo -u microboxes /opt/microboxes/venv/bin/pip install --upgrade pip
+            sudo -u microboxes /opt/microboxes/venv/bin/pip install /opt/microboxes/control-plane
+            sudo install -m 0644 /opt/microboxes/control-plane/deploy/micro-boxes.service /etc/systemd/system/micro-boxes.service
+            sudo systemctl daemon-reload
+            sudo systemctl enable --now micro-boxes.service
+            sudo systemctl restart micro-boxes.service
+          EOF

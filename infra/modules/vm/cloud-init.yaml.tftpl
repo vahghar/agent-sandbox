@@ -1,0 +1,62 @@
+#cloud-config
+package_update: true
+package_upgrade: false
+
+packages:
+  - curl
+  - jq
+  - git
+  - e2fsprogs
+  - acl
+  - cpu-checker
+  - python3.12
+  - python3.12-venv
+  - python3-pip
+
+users:
+  - default
+  - name: microboxes
+    system: true
+    shell: /bin/bash
+    groups: [kvm]
+    home: /opt/microboxes
+    create_home: true
+
+write_files:
+  - path: /etc/udev/rules.d/99-kvm.rules
+    permissions: "0644"
+    content: |
+      KERNEL=="kvm", GROUP="kvm", MODE="0660"
+
+  - path: /usr/local/bin/bootstrap-firecracker.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      FC_VERSION="${firecracker_version}"
+      ARCH="$(uname -m)"
+      RELEASE_URL="https://github.com/firecracker-microvm/firecracker/releases/download/$${FC_VERSION}/firecracker-$${FC_VERSION}-$${ARCH}.tgz"
+
+      mkdir -p /var/lib/microboxes/snapshots /var/lib/microboxes/runs /opt/microboxes/control-plane
+
+      if [[ ! -x /usr/local/bin/firecracker ]]; then
+        TMP_DIR="$(mktemp -d)"
+        curl -fsSL "$RELEASE_URL" -o "$TMP_DIR/fc.tgz"
+        tar -xzf "$TMP_DIR/fc.tgz" -C "$TMP_DIR"
+        install -m 0755 "$TMP_DIR/release-$${FC_VERSION}-$${ARCH}/firecracker-$${FC_VERSION}-$${ARCH}" /usr/local/bin/firecracker
+        install -m 0755 "$TMP_DIR/release-$${FC_VERSION}-$${ARCH}/jailer-$${FC_VERSION}-$${ARCH}" /usr/local/bin/jailer
+        rm -rf "$TMP_DIR"
+      fi
+
+      if [[ ! -f /var/lib/microboxes/vmlinux ]]; then
+        curl -fsSL "${guest_kernel_url}" -o /var/lib/microboxes/vmlinux
+        chmod 0644 /var/lib/microboxes/vmlinux
+      fi
+
+      chown -R microboxes:microboxes /var/lib/microboxes /opt/microboxes
+
+runcmd:
+  - udevadm control --reload-rules && udevadm trigger /dev/kvm || true
+  - /usr/local/bin/bootstrap-firecracker.sh
+  - kvm-ok || true

@@ -1,0 +1,9 @@
+project                = "microvms"
+environment            = "dev"
+location               = "eastasia"
+vm_size                = "Standard_D2s_v5"
+firecracker_version    = "v1.18.0"
+api_port               = 8080
+auto_shutdown_enabled  = true
+auto_shutdown_time     = "2300"
+auto_shutdown_timezone = "UTC"
