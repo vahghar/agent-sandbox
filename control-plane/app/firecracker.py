@@ -21,6 +21,27 @@ from app.vsock_client import send_vsock_request, wait_for_guest_ready
 logger = logging.getLogger("microboxes.firecracker")
 
 
+@dataclass
+class SandboxSession:
+    """A running, persistent Firecracker microVM session."""
+
+    vm_id: str
+    vm_dir: Path
+    vsock_path: Path
+    proc: asyncio.subprocess.Process
+    vcpu_count: int
+    mem_size_mib: int
+    boot_ms: float
+    created_at: float
+    restored_from_snapshot: bool
+    exec_count: int = 0
+    lock: asyncio.Lock = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+
+
 @dataclass(frozen=True)
 class ExecutionResult:
     """Result returned from a single microVM execution."""
@@ -157,10 +178,11 @@ class SandboxManager:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_vms)
         self._active_vms: set[str] = set()
+        self._sessions: dict[str, SandboxSession] = {}
 
     @property
     def active_vm_count(self) -> int:
-        return len(self._active_vms)
+        return len(self._active_vms) + len(self._sessions)
 
     def has_base_snapshot(self) -> bool:
         vmstate = self.settings.snapshot_dir / "vmstate.bin"
@@ -337,3 +359,145 @@ class SandboxManager:
         finally:
             await _terminate_process(proc)
             shutil.rmtree(vm_dir, ignore_errors=True)
+
+    async def create_sandbox(
+        self,
+        vcpu_count: int | None = None,
+        mem_size_mib: int | None = None,
+    ) -> SandboxSession:
+        """Boot a persistent microVM and keep it alive until destroyed."""
+        if self.active_vm_count >= self.settings.max_concurrent_vms:
+            raise RuntimeError(f"Concurrency limit reached ({self.settings.max_concurrent_vms} active VMs)")
+
+        vcpus = vcpu_count or self.settings.vcpu_count
+        mem_mib = mem_size_mib or self.settings.mem_size_mib
+        vm_id = uuid.uuid4().hex[:12]
+        vm_dir = self.settings.run_dir / vm_id
+        vm_dir.mkdir(parents=True, exist_ok=True)
+
+        api_sock = vm_dir / "firecracker.sock"
+        vsock_uds = vm_dir / "vsock.sock"
+        vm_rootfs = vm_dir / "rootfs.ext4"
+
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            await asyncio.to_thread(_clone_rootfs, self.settings.rootfs_path, vm_rootfs)
+            boot_start = time.perf_counter()
+            proc = await asyncio.create_subprocess_exec(
+                str(self.settings.firecracker_bin),
+                "--api-sock",
+                str(api_sock),
+                "--id",
+                vm_id,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            await _wait_for_socket(api_sock, timeout_s=self.settings.boot_timeout_s)
+
+            async with FirecrackerUDSClient(api_sock) as fc:
+                await fc.set_machine_config(vcpus, mem_mib)
+                await fc.set_boot_source(
+                    self.settings.kernel_path,
+                    "console=ttyS0 reboot=k panic=1 pci=off quiet init=/sbin/init",
+                )
+                await fc.set_rootfs(vm_rootfs)
+                await fc.set_vsock(self.settings.guest_cid, vsock_uds)
+                await fc.start_instance()
+
+            await wait_for_guest_ready(
+                vsock_uds,
+                self.settings.vsock_port,
+                timeout_s=self.settings.boot_timeout_s,
+            )
+            boot_ms = round((time.perf_counter() - boot_start) * 1000.0, 2)
+            session = SandboxSession(
+                vm_id=vm_id,
+                vm_dir=vm_dir,
+                vsock_path=vsock_uds,
+                proc=proc,
+                vcpu_count=vcpus,
+                mem_size_mib=mem_mib,
+                boot_ms=boot_ms,
+                created_at=time.time(),
+                restored_from_snapshot=False,
+            )
+            self._sessions[vm_id] = session
+            return session
+        except Exception:
+            await _terminate_process(proc)
+            shutil.rmtree(vm_dir, ignore_errors=True)
+            raise
+
+    def list_sandboxes(self) -> list[SandboxSession]:
+        """Return all active persistent microVM sessions."""
+        return list(self._sessions.values())
+
+    async def execute_in_sandbox(
+        self,
+        vm_id: str,
+        code: str,
+        language: str = "python",
+        timeout_s: float | None = None,
+        stdin: str | None = None,
+    ) -> ExecutionResult:
+        """Execute code inside an existing persistent microVM."""
+        session = self._sessions.get(vm_id)
+        if session is None:
+            raise KeyError(vm_id)
+
+        effective_timeout = min(
+            timeout_s if timeout_s is not None else self.settings.default_timeout_s,
+            self.settings.max_timeout_s,
+        )
+
+        async with session.lock:
+            try:
+                resp = await send_vsock_request(
+                    vsock_uds_path=session.vsock_path,
+                    guest_port=self.settings.vsock_port,
+                    payload={
+                        "action": "exec",
+                        "language": language,
+                        "code": code,
+                        "timeout_s": effective_timeout,
+                        "stdin": stdin,
+                    },
+                    timeout_s=effective_timeout + 1.0,
+                )
+                session.exec_count += 1
+                return ExecutionResult(
+                    vm_id=vm_id,
+                    stdout=str(resp.get("stdout", "")),
+                    stderr=str(resp.get("stderr", "")),
+                    exit_code=int(resp.get("exit_code", 0)),
+                    boot_ms=0.0,
+                    exec_ms=float(resp.get("exec_ms", 0.0)),
+                    timed_out=bool(resp.get("timed_out", False)),
+                    restored_from_snapshot=False,
+                )
+            except TimeoutError:
+                return ExecutionResult(
+                    vm_id=vm_id,
+                    stdout="",
+                    stderr=f"Host wall-clock timeout exceeded ({effective_timeout:.1f}s)",
+                    exit_code=124,
+                    boot_ms=0.0,
+                    exec_ms=round(effective_timeout * 1000.0, 2),
+                    timed_out=True,
+                    restored_from_snapshot=False,
+                )
+
+    async def destroy_sandbox(self, vm_id: str) -> bool:
+        """Kill a persistent microVM and clean up its files."""
+        session = self._sessions.pop(vm_id, None)
+        if session is None:
+            return False
+        await _terminate_process(session.proc)
+        shutil.rmtree(session.vm_dir, ignore_errors=True)
+        return True
+
+    async def destroy_all_sandboxes(self) -> None:
+        """Terminate all persistent microVMs (called on server shutdown)."""
+        for vm_id in list(self._sessions.keys()):
+            await self.destroy_sandbox(vm_id)

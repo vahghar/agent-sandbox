@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Micro-Boxes — Firecracker Sandboxes</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #2f81f7;
+      --accent-hover: #388bfd;
+      --danger: #f85149;
+      --success: #3fb950;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    .badge {
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(63, 185, 80, 0.15);
+      color: var(--success);
+      border: 1px solid rgba(63, 185, 80, 0.3);
+    }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 290px 1fr;
+      min-height: 0;
+    }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+    }
+    .create-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .row { display: flex; gap: 8px; }
+    select, input, button, textarea {
+      font: inherit;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 500;
+      transition: background 0.15s;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.danger {
+      background: transparent;
+      border-color: rgba(248, 81, 73, 0.4);
+      color: var(--danger);
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    button.danger:hover { background: rgba(248, 81, 73, 0.15); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .vm-list { display: flex; flex-direction: column; gap: 8px; }
+    .vm-card {
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .vm-card.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .vm-top { display: flex; justify-content: space-between; align-items: center; }
+    .vm-id { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+    .vm-meta { font-size: 12px; color: var(--muted); }
+    section.workspace {
+      display: flex;
+      flex-direction: column;
+      padding: 16px 20px;
+      gap: 12px;
+      min-height: 0;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .toolbar-left { display: flex; align-items: center; gap: 10px; }
+    textarea#code {
+      flex: 1;
+      min-height: 200px;
+      resize: none;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.5;
+      padding: 12px;
+    }
+    .output-box {
+      height: 220px;
+      background: #090c10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+    }
+    .output-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 14px;
+    }
+    pre {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .stderr { color: var(--danger); }
+    .empty { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Micro-Boxes &mdash; Firecracker Sandbox Studio</h1>
+    <span class="badge" id="healthBadge">Connecting...</span>
+  </header>
+
+  <main>
+    <aside>
+      <div class="create-box">
+        <div class="row">
+          <select id="vcpuSelect" style="flex:1">
+            <option value="1">1 vCPU</option>
+            <option value="2">2 vCPU</option>
+          </select>
+          <select id="memSelect" style="flex:1">
+            <option value="128">128 MiB</option>
+            <option value="256">256 MiB</option>
+            <option value="512">512 MiB</option>
+          </select>
+        </div>
+        <button class="primary" id="createBtn">+ Create MicroVM</button>
+      </div>
+
+      <div class="vm-meta">Active MicroVMs</div>
+      <div class="vm-list" id="vmList">
+        <div class="empty">No microVMs running. Create one above.</div>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <span id="selectedLabel" class="vm-meta">Select or create a MicroVM</span>
+          <select id="langSelect">
+            <option value="python">Python</option>
+            <option value="bash">Bash</option>
+          </select>
+        </div>
+        <button class="primary" id="runBtn" disabled>Run Code (Ctrl+Enter)</button>
+      </div>
+
+      <textarea id="code" spellcheck="false">import os
+print("Hello from microVM:", os.uname().nodename, os.uname().release)</textarea>
+
+      <div class="output-box">
+        <div class="output-meta" id="outMeta">Output will appear here.</div>
+        <pre id="stdout"></pre>
+        <pre id="stderr" class="stderr"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let selectedVmId = null;
+    let sandboxes = [];
+
+    const healthBadge = document.getElementById("healthBadge");
+    const vmList = document.getElementById("vmList");
+    const createBtn = document.getElementById("createBtn");
+    const runBtn = document.getElementById("runBtn");
+    const selectedLabel = document.getElementById("selectedLabel");
+    const codeEl = document.getElementById("code");
+    const langEl = document.getElementById("langSelect");
+    const outMeta = document.getElementById("outMeta");
+    const stdoutEl = document.getElementById("stdout");
+    const stderrEl = document.getElementById("stderr");
+
+    async function refreshHealth() {
+      try {
+        const r = await fetch("/health");
+        const d = await r.json();
+        healthBadge.textContent = `${d.active_vms}/${d.max_concurrent_vms} VMs active`;
+      } catch {
+        healthBadge.textContent = "Offline";
+      }
+    }
+
+    async function refreshSandboxes() {
+      const r = await fetch("/v1/sandboxes");
+      sandboxes = await r.json();
+      if (selectedVmId && !sandboxes.some(s => s.vm_id === selectedVmId)) {
+        selectedVmId = sandboxes.length ? sandboxes[0].vm_id : null;
+      }
+      if (!selectedVmId && sandboxes.length) {
+        selectedVmId = sandboxes[0].vm_id;
+      }
+      renderSandboxes();
+      refreshHealth();
+    }
+
+    function renderSandboxes() {
+      runBtn.disabled = !selectedVmId;
+      selectedLabel.textContent = selectedVmId ? `Target: ${selectedVmId}` : "Select or create a MicroVM";
+
+      if (!sandboxes.length) {
+        vmList.innerHTML = `<div class="empty">No microVMs running. Create one above.</div>`;
+        return;
+      }
+
+      vmList.innerHTML = "";
+      for (const vm of sandboxes) {
+        const card = document.createElement("div");
+        card.className = "vm-card" + (vm.vm_id === selectedVmId ? " active" : "");
+        card.onclick = () => { selectedVmId = vm.vm_id; renderSandboxes(); };
+
+        card.innerHTML = `
+          <div class="vm-top">
+            <span class="vm-id">${vm.vm_id}</span>
+            <button class="danger">Destroy</button>
+          </div>
+          <div class="vm-meta">${vm.vcpu_count} vCPU · ${vm.mem_size_mib} MiB · boot ${vm.boot_ms}ms · runs: ${vm.exec_count}</div>
+        `;
+        card.querySelector("button.danger").onclick = async (e) => {
+          e.stopPropagation();
+          await fetch(`/v1/sandboxes/${vm.vm_id}`, { method: "DELETE" });
+          if (selectedVmId === vm.vm_id) selectedVmId = null;
+          await refreshSandboxes();
+        };
+        vmList.appendChild(card);
+      }
+    }
+
+    createBtn.onclick = async () => {
+      createBtn.disabled = true;
+      createBtn.textContent = "Booting...";
+      try {
+        const r = await fetch("/v1/sandboxes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            vcpu_count: Number(document.getElementById("vcpuSelect").value),
+            mem_size_mib: Number(document.getElementById("memSelect").value),
+          }),
+        });
+        if (!r.ok) {
+          const err = await r.json();
+          alert(err.detail || "Failed to create microVM");
+          return;
+        }
+        const vm = await r.json();
+        selectedVmId = vm.vm_id;
+        await refreshSandboxes();
+      } finally {
+        createBtn.disabled = false;
+        createBtn.textContent = "+ Create MicroVM";
+      }
+    };
+
+    async function runCode() {
+      if (!selectedVmId) return;
+      runBtn.disabled = true;
+      runBtn.textContent = "Running...";
+      stdoutEl.textContent = "";
+      stderrEl.textContent = "";
+      try {
+        const r = await fetch(`/v1/sandboxes/${selectedVmId}/execute`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: codeEl.value,
+            language: langEl.value,
+            timeout_s: 10,
+          }),
+        });
+        const res = await r.json();
+        outMeta.textContent = `vm: ${res.vm_id} · exit_code: ${res.exit_code} · exec_ms: ${res.exec_ms}ms`;
+        stdoutEl.textContent = res.stdout || "";
+        stderrEl.textContent = res.stderr || "";
+        await refreshSandboxes();
+      } finally {
+        runBtn.disabled = !selectedVmId;
+        runBtn.textContent = "Run Code (Ctrl+Enter)";
+      }
+    }
+
+    runBtn.onclick = runCode;
+    codeEl.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") runCode();
+    });
+
+    refreshSandboxes();
+  </script>
+</body>
+</html>

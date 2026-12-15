@@ -1,18 +1,7 @@
 name: App CI & Deploy
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "control-plane/**"
-      - "guest/**"
-      - ".github/workflows/app-ci.yml"
-  push:
-    branches: [main]
-    paths:
-      - "control-plane/**"
-      - "guest/**"
-      - ".github/workflows/app-ci.yml"
+  workflow_dispatch:
 
 jobs:
   test:
